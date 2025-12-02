@@ -28,79 +28,157 @@ export default function ChatInterface({
   currentField 
 }: ChatInterfaceProps) {
   const [inputValue, setInputValue] = useState('');
-  const [selectedSuggestions, setSelectedSuggestions] = useState<{ [messageId: string]: Set<string> }>({});
+  const [tags, setTags] = useState<{ [messageId: string]: string[] }>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const tagInputContainerRef = useRef<HTMLDivElement>(null);
   
   // Check if current field supports multi-select
   const multiSelectFields = ['responsibilities', 'requiredSkills', 'benefits'];
   const isMultiSelectField = currentField && multiSelectFields.includes(currentField);
+  
+  // Get current message ID (last AI message with suggestions)
+  const getCurrentMessageId = (): string | null => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.type === 'ai' && message.suggestions && message.suggestions.length > 0) {
+        return message.id;
+      }
+    }
+    return null;
+  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Clear selections when field changes
+  // Clear tags when field changes
   useEffect(() => {
-    setSelectedSuggestions({});
+    setTags({});
+    setInputValue('');
   }, [currentField]);
+
+  // Focus input when tags change for multi-select fields
+  useEffect(() => {
+    if (isMultiSelectField && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [tags, isMultiSelectField]);
+
+  const getCurrentTags = (): string[] => {
+    const messageId = getCurrentMessageId();
+    return messageId ? (tags[messageId] || []) : [];
+  };
+
+  const addTag = (tag: string) => {
+    if (!tag.trim()) return;
+    
+    const messageId = getCurrentMessageId();
+    if (!messageId) return;
+
+    const trimmedTag = tag.trim();
+    const currentTags = tags[messageId] || [];
+
+    // Avoid duplicates
+    if (currentTags.includes(trimmedTag)) {
+      return;
+    }
+
+    setTags(prev => ({
+      ...prev,
+      [messageId]: [...currentTags, trimmedTag]
+    }));
+  };
+
+  const removeTag = (tagToRemove: string) => {
+    const messageId = getCurrentMessageId();
+    if (!messageId) return;
+
+    setTags(prev => ({
+      ...prev,
+      [messageId]: (prev[messageId] || []).filter(tag => tag !== tagToRemove)
+    }));
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isLoading || disabled) return;
+
+    if (!isMultiSelectField) {
+      // For single-select, just handle Enter to submit
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        if (inputValue.trim()) {
+          onSendMessage(inputValue.trim());
+          setInputValue('');
+        }
+      }
+      return;
+    }
+
+    // Multi-select field handling
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      if (inputValue.trim()) {
+        addTag(inputValue.trim());
+        setInputValue('');
+      }
+    } else if (e.key === 'Backspace' && inputValue === '') {
+      // Remove last tag when backspace is pressed on empty input
+      const currentTags = getCurrentTags();
+      if (currentTags.length > 0) {
+        removeTag(currentTags[currentTags.length - 1]);
+      }
+    }
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setInputValue(e.target.value);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!inputValue.trim() || isLoading || disabled) return;
-
-    onSendMessage(inputValue.trim());
-    setInputValue('');
-  };
-
-  const handleSuggestionClick = (messageId: string, suggestion: string) => {
     if (isLoading || disabled) return;
 
-    // For multi-select fields, toggle selection
     if (isMultiSelectField) {
-      setSelectedSuggestions(prev => {
-        const current = prev[messageId] || new Set<string>();
-        const updated = new Set(current);
-        
-        if (updated.has(suggestion)) {
-          updated.delete(suggestion);
-        } else {
-          updated.add(suggestion);
+      // For multi-select, add current input as tag if not empty
+      if (inputValue.trim()) {
+        addTag(inputValue.trim());
+        setInputValue('');
+      }
+      // Submit all tags
+      const currentTags = getCurrentTags();
+      if (currentTags.length > 0) {
+        onSubmitSelectedSuggestions(currentTags);
+        // Clear tags after submission
+        const messageId = getCurrentMessageId();
+        if (messageId) {
+          setTags(prev => {
+            const updated = { ...prev };
+            delete updated[messageId];
+            return updated;
+          });
         }
-        
-        return {
-          ...prev,
-          [messageId]: updated
-        };
-      });
+      }
     } else {
-      // For single-select fields, submit immediately
-      onSelectSuggestion(suggestion);
+      // For single-select, submit input value
+      if (inputValue.trim()) {
+        onSendMessage(inputValue.trim());
+        setInputValue('');
+      }
     }
   };
 
-  const handleSubmitSelected = (messageId: string) => {
-    const selected = selectedSuggestions[messageId];
-    if (!selected || selected.size === 0) return;
+  const handleSuggestionClick = (_messageId: string, suggestion: string) => {
+    if (isLoading || disabled) return;
 
-    const suggestionsArray = Array.from(selected);
-    onSubmitSelectedSuggestions(suggestionsArray);
-    
-    // Clear selections for this message
-    setSelectedSuggestions(prev => {
-      const updated = { ...prev };
-      delete updated[messageId];
-      return updated;
-    });
-  };
-
-  const isSuggestionSelected = (messageId: string, suggestion: string): boolean => {
-    return selectedSuggestions[messageId]?.has(suggestion) || false;
-  };
-
-  const getSelectedCount = (messageId: string): number => {
-    return selectedSuggestions[messageId]?.size || 0;
+    if (isMultiSelectField) {
+      // Add as tag for multi-select fields
+      addTag(suggestion);
+    } else {
+      // Submit immediately for single-select fields
+      onSelectSuggestion(suggestion);
+    }
   };
 
   return (
@@ -132,32 +210,20 @@ export default function ChatInterface({
               {message.type === 'ai' && message.suggestions && message.suggestions.length > 0 && (
                 <div className="suggestions-container">
                   {message.suggestions.map((suggestion, index) => {
-                    const isSelected = isSuggestionSelected(message.id, suggestion);
+                    const currentTags = getCurrentTags();
+                    const isTagged = currentTags.includes(suggestion);
                     return (
                       <button
                         key={index}
                         onClick={() => handleSuggestionClick(message.id, suggestion)}
-                        disabled={isLoading || disabled}
-                        className={`suggestion-chip ${isSelected ? 'selected' : ''}`}
+                        disabled={isLoading || disabled || isTagged}
+                        className={`suggestion-chip ${isTagged ? 'tagged' : ''}`}
+                        title={isTagged ? 'Already added' : 'Click to add'}
                       >
-                        {isSelected && (
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className="check-icon">
-                            <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z" fill="currentColor"/>
-                          </svg>
-                        )}
                         {suggestion}
                       </button>
                     );
                   })}
-                  {isMultiSelectField && getSelectedCount(message.id) > 0 && (
-                    <button
-                      onClick={() => handleSubmitSelected(message.id)}
-                      disabled={isLoading || disabled}
-                      className="submit-selected-button"
-                    >
-                      Add {getSelectedCount(message.id)} Selected
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -185,23 +251,62 @@ export default function ChatInterface({
       </div>
 
       <form onSubmit={handleSubmit} className="chat-input-form">
-        <input
-          ref={inputRef}
-          type="text"
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          placeholder="Type your response..."
-          disabled={isLoading || disabled}
-          className="chat-input"
-        />
+        {isMultiSelectField ? (
+          <div ref={tagInputContainerRef} className="tag-input-container">
+            {getCurrentTags().map((tag, index) => (
+              <div key={index} className="input-tag">
+                <span className="input-tag-text">{tag}</span>
+                <button
+                  type="button"
+                  onClick={() => removeTag(tag)}
+                  disabled={isLoading || disabled}
+                  className="input-tag-remove"
+                  aria-label={`Remove ${tag}`}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" fill="currentColor"/>
+                  </svg>
+                </button>
+              </div>
+            ))}
+            <input
+              ref={inputRef}
+              type="text"
+              value={inputValue}
+              onChange={handleInputChange}
+              onKeyDown={handleInputKeyDown}
+              placeholder={getCurrentTags().length === 0 ? "Type to add tags (e.g., TypeScript, Next.js) or select from suggestions above..." : "Add more tags..."}
+              disabled={isLoading || disabled}
+              className="tag-input-field"
+            />
+          </div>
+        ) : (
+          <input
+            ref={inputRef}
+            type="text"
+            value={inputValue}
+            onChange={handleInputChange}
+            onKeyDown={handleInputKeyDown}
+            placeholder="Type your response..."
+            disabled={isLoading || disabled}
+            className="chat-input"
+          />
+        )}
         <button
           type="submit"
-          disabled={!inputValue.trim() || isLoading || disabled}
-          className="chat-send-button"
+          disabled={isLoading || disabled || (isMultiSelectField && getCurrentTags().length === 0 && !inputValue.trim()) || (!isMultiSelectField && !inputValue.trim())}
+          className={isMultiSelectField ? "chat-submit-button" : "chat-send-button"}
+          title={isMultiSelectField && getCurrentTags().length > 0 ? `Submit ${getCurrentTags().length} tag${getCurrentTags().length > 1 ? 's' : ''}` : 'Submit'}
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor"/>
-          </svg>
+          {isMultiSelectField ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor"/>
+            </svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor"/>
+            </svg>
+          )}
         </button>
       </form>
     </div>

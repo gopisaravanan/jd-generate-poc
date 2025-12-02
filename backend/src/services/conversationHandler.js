@@ -193,8 +193,16 @@ function buildContextForQuestion(field, collectedData) {
 
 /**
  * Generates contextual suggestions for a field based on collected data
+ * 
+ * Uses OpenAI LLM to automatically generate role-specific suggestions.
+ * For example, "React Developer" will automatically get suggestions like:
+ * TypeScript, Redux, Tailwind CSS, Next.js, etc.
+ * 
+ * The LLM handles all role detection and suggestion generation automatically.
+ * Fallback suggestions are only used if the API call fails.
+ * 
  * @param {string} field - Field to generate suggestions for
- * @param {Object} collectedData - Collected data so far
+ * @param {Object} collectedData - Collected data so far (includes jobTitle for context)
  * @returns {Promise<Array<string>>} Array of suggestions
  */
 async function generateSuggestions(field, collectedData) {
@@ -211,6 +219,7 @@ async function generateSuggestions(field, collectedData) {
     const jobTitle = collectedData.jobTitle || '';
     const context = buildSuggestionContext(field, collectedData);
     
+    // LLM automatically generates role-specific suggestions based on jobTitle
     const prompt = buildSuggestionPrompt(field, jobTitle, context, isMultiSelect);
     
     const completion = await openai.chat.completions.create({
@@ -218,7 +227,9 @@ async function generateSuggestions(field, collectedData) {
       messages: [
         {
           role: 'system',
-          content: 'You are a helpful HR assistant. Generate relevant, practical suggestions that recruiters can quickly select. Return a JSON object with a "suggestions" array containing strings.'
+          content: field === 'requiredSkills' 
+            ? 'You are an expert HR assistant specializing in technical recruitment. Generate popular, commonly-used technical skills and tools that are specifically relevant to the given job role. Focus on industry-standard technologies, popular frameworks, and complementary tools that are frequently mentioned together in job postings. Return a JSON object with a "suggestions" array containing strings.'
+            : 'You are a helpful HR assistant. Generate relevant, practical suggestions that recruiters can quickly select. Return a JSON object with a "suggestions" array containing strings.'
         },
         {
           role: 'user',
@@ -226,7 +237,7 @@ async function generateSuggestions(field, collectedData) {
         }
       ],
       temperature: 0.7,
-      max_tokens: 300,
+      max_tokens: field === 'requiredSkills' ? 400 : 300,
       response_format: { type: 'json_object' }
     });
 
@@ -282,7 +293,15 @@ function buildSuggestionContext(field, collectedData) {
 function buildSuggestionPrompt(field, jobTitle, context, isMultiSelect) {
   const fieldPrompts = {
     responsibilities: `Generate 5-6 common responsibilities for a ${jobTitle} position in India. Make them specific and actionable, relevant to the Indian job market.`,
-    requiredSkills: `Generate 6-8 essential technical and soft skills required for a ${jobTitle} position in India. Include both technical skills (programming languages, tools, frameworks) and soft skills relevant to Indian work culture.`,
+    requiredSkills: `Generate 8-10 popular and commonly required technical skills for a ${jobTitle} position in India. Focus on:
+- Popular technologies, frameworks, and tools commonly used with this role
+- Industry-standard skills that are frequently mentioned in job postings for this position
+- Both core technologies and complementary/ecosystem tools
+- Include both technical skills (programming languages, frameworks, libraries, tools) and essential soft skills
+
+For example, if the role is "React Developer", suggest popular React ecosystem skills like: TypeScript, Tailwind CSS, Redux, Context API, Next.js, React Router, Jest, React Testing Library, etc.
+
+Make suggestions specific, practical, and commonly used in the Indian job market for this exact role.`,
     experience: `Generate 4-5 common experience level options for a ${jobTitle} position in India (e.g., "0-1 years", "1-3 years", "3-5 years", "5+ years", etc.)`,
     education: `Generate 4-5 common education requirements for a ${jobTitle} position in India (e.g., "Bachelor's degree in Computer Science/Engineering", "B.Tech/B.E. in relevant field", "Master's degree preferred", "Diploma in relevant field", etc.)`,
     location: `Generate 5-6 common location options for India (e.g., "Remote", "Bangalore, Karnataka", "Mumbai, Maharashtra", "Hyderabad, Telangana", "Delhi NCR", "Pune, Maharashtra", "Chennai, Tamil Nadu", "Hybrid", etc.)`,
@@ -303,11 +322,22 @@ function buildSuggestionPrompt(field, jobTitle, context, isMultiSelect) {
 
 /**
  * Returns fallback suggestions if LLM generation fails
+ * 
+ * NOTE: This is only used as a last resort when:
+ * - OpenAI API is unavailable/down
+ * - API key is invalid/missing
+ * - Network errors occur
+ * - JSON parsing fails
+ * 
+ * The LLM (via generateSuggestions) handles all role-specific suggestions automatically.
+ * These fallbacks are generic and should rarely be used in production.
+ * 
  * @param {string} field - Field name
- * @param {Object} collectedData - Collected data
- * @returns {Array<string>} Fallback suggestions
+ * @param {Object} collectedData - Collected data (not used for fallbacks, kept for API consistency)
+ * @returns {Array<string>} Generic fallback suggestions
  */
 function getFallbackSuggestions(field, collectedData) {
+  // Generic fallback suggestions - LLM handles role-specific suggestions
   const fallbacks = {
     responsibilities: [
       'Develop and maintain software applications',
@@ -323,7 +353,9 @@ function getFallbackSuggestions(field, collectedData) {
       'Team collaboration',
       'Attention to detail',
       'Time management',
-      'Ability to work in fast-paced environment'
+      'Ability to work in fast-paced environment',
+      'Git version control',
+      'Agile/Scrum methodology'
     ],
     experience: [
       '0-1 years (Fresher)',
